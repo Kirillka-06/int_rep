@@ -1,10 +1,10 @@
-package ru.kiryu.demo.objects;
+package ru.kiryu.demo.entity;
 
 /**
  * Папка: объединяет модули и другие папки.
  * У корневой папки {@code parentId == null}, у всех остальных он задан.
  */
-public record Folder(long id, Long parentId, String name) {
+public record Folder(long id, Long parentId, String name) implements Entity {
 
     public Folder {
         if (id < 0 || (parentId != null && parentId < 0)) {

@@ -1,6 +1,6 @@
 package ru.kiryu.demo.repetitionmodel.implementation;
 
-import ru.kiryu.demo.objects.state.CardReviewState;
+import ru.kiryu.demo.entity.state.CardReviewState;
 import ru.kiryu.demo.repetitionmodel.Rating;
 import ru.kiryu.demo.repetitionmodel.RepetitionModel;
 

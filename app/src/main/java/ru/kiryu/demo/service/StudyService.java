@@ -1,9 +1,10 @@
 package ru.kiryu.demo.service;
 
 import ru.kiryu.demo.memory.MemoryConnection;
-import ru.kiryu.demo.objects.Card;
-import ru.kiryu.demo.objects.Folder;
-import ru.kiryu.demo.objects.Module;
+import ru.kiryu.demo.entity.Card;
+import ru.kiryu.demo.entity.Entity;
+import ru.kiryu.demo.entity.Folder;
+import ru.kiryu.demo.entity.Module;
 import ru.kiryu.demo.repetitionmodel.Rating;
 import ru.kiryu.demo.repetitionmodel.RepetitionModel;
 import ru.kiryu.demo.time.TimeProvider;
@@ -11,6 +12,7 @@ import ru.kiryu.demo.time.TimeProvider;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.List;
@@ -76,6 +78,10 @@ public class StudyService {
         return memory.findModule(id);
     }
 
+    public Optional<Folder> findFolder(long id) {
+        return memory.findFolder(id);
+    }
+
     public Folder createFolder(String name, Folder parent) {
         return memory.save(Folder.draft(name, parent));
     }
@@ -85,11 +91,227 @@ public class StudyService {
     }
 
     /** Создаёт карту в модуле и задаёт ей начальное состояние повторения текущей моделью. */
-    public Card createCard(String name, String body, Module module) {
-        Card card = Card.draft(name, body)
+    public Card createCard(String name, String topic, String body, Module module) {
+        Card card = Card.draft(name, topic, body)
                 .withModuleId(module.id())
                 .withState(model.initialState(time.now()));
         return memory.save(card);
+    }
+
+    // ---- единый доступ к папкам, модулям и картам как к Entity (для дерева просмотра)
+
+    /** Содержимое папки (сначала папки, затем модули) или модуля (карты). Для карты пусто. */
+    public List<Entity> children(Entity container) {
+        List<Entity> result = new ArrayList<>();
+        if (container instanceof Folder folder) {
+            result.addAll(subfolders(folder));
+            result.addAll(modules(folder));
+        } else if (container instanceof Module module) {
+            result.addAll(cards(module));
+        }
+        return result;
+    }
+
+    /** Где лежит объект: папка для папки и модуля, модуль для карты; у корня пусто. */
+    public Optional<Entity> parentOf(Entity entity) {
+        if (entity instanceof Folder folder) {
+            return parent(folder).map(f -> (Entity) f);
+        }
+        if (entity instanceof Module module) {
+            return memory.findFolder(module.folderId()).map(f -> (Entity) f);
+        }
+        if (entity instanceof Card card) {
+            return memory.findModule(card.moduleId()).map(m -> (Entity) m);
+        }
+        return Optional.empty();
+    }
+
+    /** Актуальная копия объекта из хранилища (пусто, если его уже удалили). */
+    public Optional<Entity> reload(Entity entity) {
+        if (entity instanceof Folder) {
+            return memory.findFolder(entity.id()).map(f -> (Entity) f);
+        }
+        if (entity instanceof Module) {
+            return memory.findModule(entity.id()).map(m -> (Entity) m);
+        }
+        return memory.findCard(entity.id()).map(c -> (Entity) c);
+    }
+
+    /** Путь к объекту; для карты это путь модуля и название карты. */
+    public String pathOf(Entity entity) {
+        if (entity instanceof Folder folder) {
+            return pathOf(folder);
+        }
+        if (entity instanceof Module module) {
+            return pathOf(module);
+        }
+        Card card = (Card) entity;
+        return modulePathOf(card) + "/" + card.name();
+    }
+
+    public ContentSummary summarize(Entity entity) {
+        if (entity instanceof Folder folder) {
+            return summarize(folder);
+        }
+        if (entity instanceof Module module) {
+            return summarize(module);
+        }
+        return new ContentSummary(0, 0, 0);
+    }
+
+    public Entity rename(Entity entity, String newName) {
+        if (entity instanceof Folder folder) {
+            return renameFolder(folder, newName);
+        }
+        if (entity instanceof Module module) {
+            return renameModule(module, newName);
+        }
+        return renameCard((Card) entity, newName);
+    }
+
+    /** Перемещает папку или модуль в папку, карту в модуль (вложенное переезжает вместе с ними). */
+    public Entity move(Entity entity, Entity target) {
+        if (entity instanceof Folder folder && target instanceof Folder to) {
+            return moveFolder(folder, to);
+        }
+        if (entity instanceof Module module && target instanceof Folder to) {
+            return moveModule(module, to);
+        }
+        if (entity instanceof Card card && target instanceof Module to) {
+            return moveCard(card, to);
+        }
+        throw new IllegalArgumentException("Сюда это переместить нельзя");
+    }
+
+    public void delete(Entity entity) {
+        if (entity instanceof Folder folder) {
+            deleteFolder(folder);
+        } else if (entity instanceof Module module) {
+            deleteModule(module);
+        } else {
+            deleteCard((Card) entity);
+        }
+    }
+
+    /** Лежит ли объект где-то внутри scope (на любой глубине); сам scope не считается. */
+    public boolean isInside(Entity entity, Entity scope) {
+        Optional<Entity> up = parentOf(entity);
+        while (up.isPresent()) {
+            Entity current = up.get();
+            if (current.getClass() == scope.getClass() && current.id() == scope.id()) {
+                return true;
+            }
+            up = parentOf(current);
+        }
+        return false;
+    }
+
+    // ---- изменение. Объекты перечитываются по id, чтобы устаревшая копия не затёрла свежие данные.
+    // Повтор названия в той же папке или модуле даёт IllegalArgumentException.
+
+    public Folder renameFolder(Folder folder, String newName) {
+        Folder current = memory.findFolder(folder.id())
+                .orElseThrow(() -> new IllegalArgumentException("Папка не найдена: " + folder.name()));
+        return memory.save(current.withName(newName));
+    }
+
+    // ---- перемещение. Вложенное содержимое переезжает вместе с объектом, т.к. ссылается на него по id.
+    // Проверки (цель существует, нет повтора названия, нет цикла) делает memory.save.
+
+    public Folder moveFolder(Folder folder, Folder target) {
+        Folder current = memory.findFolder(folder.id())
+                .orElseThrow(() -> new IllegalArgumentException("Папка не найдена: " + folder.name()));
+        if (current.parentId() != null && current.parentId() == target.id()) {
+            throw new IllegalArgumentException("Папка уже находится в этой папке");
+        }
+        return memory.save(current.withParentId(target.id()));
+    }
+
+    public Module moveModule(Module module, Folder target) {
+        Module current = memory.findModule(module.id())
+                .orElseThrow(() -> new IllegalArgumentException("Модуль не найден: " + module.name()));
+        if (current.folderId() == target.id()) {
+            throw new IllegalArgumentException("Модуль уже находится в этой папке");
+        }
+        return memory.save(current.withFolderId(target.id()));
+    }
+
+    public Card moveCard(Card card, Module target) {
+        Card current = memory.findCard(card.id())
+                .orElseThrow(() -> new IllegalArgumentException("Карта не найдена: " + card.name()));
+        if (current.moduleId() == target.id()) {
+            throw new IllegalArgumentException("Карта уже находится в этом модуле");
+        }
+        return memory.save(current.withModuleId(target.id()));
+    }
+
+    public Module renameModule(Module module, String newName) {
+        Module current = memory.findModule(module.id())
+                .orElseThrow(() -> new IllegalArgumentException("Модуль не найден: " + module.name()));
+        return memory.save(current.withName(newName));
+    }
+
+    public Card renameCard(Card card, String newName) {
+        return memory.save(loadCard(card).withName(newName));
+    }
+
+    public Card changeCardTopic(Card card, String newTopic) {
+        return memory.save(loadCard(card).withTopic(newTopic));
+    }
+
+    /**
+     * Меняет содержание карты.
+     *
+     * @param resetProgress true: прогресс обнуляется (карта становится новой и сразу попадает в очередь),
+     *                      false: состояние повторения остаётся прежним
+     */
+    public Card changeCardBody(Card card, String newBody, boolean resetProgress) {
+        Card updated = loadCard(card).withBody(newBody);
+        if (resetProgress) {
+            updated = updated.withState(model.initialState(time.now()));
+        }
+        return memory.save(updated);
+    }
+
+    private Card loadCard(Card card) {
+        return memory.findCard(card.id())
+                .orElseThrow(() -> new IllegalArgumentException("Карта не найдена: " + card.name()));
+    }
+
+    // ---- удаление (модули и папки удаляются вместе со всем содержимым)
+
+    /** Что находится внутри папки на всех уровнях вложенности (для предупреждения перед удалением). */
+    public ContentSummary summarize(Folder folder) {
+        int folders = 0;
+        int modules = 0;
+        int cards = 0;
+        for (Folder sub : memory.findSubfolders(folder)) {
+            ContentSummary inner = summarize(sub);
+            folders += 1 + inner.folders();
+            modules += inner.modules();
+            cards += inner.cards();
+        }
+        for (Module module : memory.findModules(folder)) {
+            modules++;
+            cards += memory.findCards(module).size();
+        }
+        return new ContentSummary(folders, modules, cards);
+    }
+
+    public ContentSummary summarize(Module module) {
+        return new ContentSummary(0, 0, memory.findCards(module).size());
+    }
+
+    public void deleteFolder(Folder folder) {
+        memory.delete(folder);
+    }
+
+    public void deleteModule(Module module) {
+        memory.delete(module);
+    }
+
+    public void deleteCard(Card card) {
+        memory.delete(card);
     }
 
     /** Путь к папке вида "/Языки/Японский"; для корня "/". */
@@ -110,6 +332,40 @@ public class StudyService {
 
     public String modulePathOf(Card card) {
         return memory.findModule(card.moduleId()).map(m -> pathOf(m)).orElse("?");
+    }
+
+    // ================= поиск
+
+    /**
+     * Ищет по части названия среди папок, модулей и карт (у карт ещё по теме и содержанию),
+     * без учёта регистра. Сначала идут папки, затем модули, затем карты; внутри группы по пути и названию.
+     * Объекты с одинаковым названием различаются по пути.
+     */
+    public List<SearchResult> search(String text) {
+        if (text == null || text.isBlank()) {
+            throw new IllegalArgumentException("Введите текст для поиска");
+        }
+        String query = text.strip();
+        Comparator<SearchResult> order = Comparator
+                .comparing(SearchResult::path, BY_NAME)
+                .thenComparing(SearchResult::name, BY_NAME);
+
+        List<SearchResult> results = new ArrayList<>();
+        memory.searchFolders(query).stream()
+                .map(f -> new SearchResult(f, pathOf(f)))
+                .sorted(order).forEach(results::add);
+        memory.searchModules(query).stream()
+                .map(m -> new SearchResult(m, pathOf(m)))
+                .sorted(order).forEach(results::add);
+        memory.searchCards(query).stream()
+                .map(c -> new SearchResult(c, modulePathOf(c)))
+                .sorted(order).forEach(results::add);
+        return results;
+    }
+
+    /** Поиск только внутри папки или модуля (рекурсивно); сама папка или модуль в результаты не входят. */
+    public List<SearchResult> search(String text, Entity scope) {
+        return search(text).stream().filter(r -> isInside(r.entity(), scope)).toList();
     }
 
     // ================= повторение

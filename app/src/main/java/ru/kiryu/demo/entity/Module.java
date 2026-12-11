@@ -1,12 +1,12 @@
-package ru.kiryu.demo.objects;
+package ru.kiryu.demo.entity;
 
 /**
  * Модуль: множество карт. Всегда лежит в какой-то папке (даже если это корневая).
  * <p>
  * Внимание: имя совпадает с {@code java.lang.Module}, поэтому в других пакетах
- * импортируйте его явно ({@code import ru.kiryu.demo.objects.Module;}), без {@code ru.kiryu.demo.objects.*}.
+ * импортируйте его явно ({@code import ru.kiryu.demo.entity.Module;}), без {@code ru.kiryu.demo.entity.*}.
  */
-public record Module(long id, long folderId, String name) {
+public record Module(long id, long folderId, String name) implements Entity {
 
     public Module {
         if (id < 0 || folderId < 0) {

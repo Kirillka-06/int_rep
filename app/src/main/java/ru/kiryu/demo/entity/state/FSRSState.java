@@ -1,4 +1,4 @@
-package ru.kiryu.demo.objects.state;
+package ru.kiryu.demo.entity.state;
 
 import java.time.LocalDateTime;
 import java.util.Objects;

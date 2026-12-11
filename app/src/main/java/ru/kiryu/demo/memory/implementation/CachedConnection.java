@@ -1,9 +1,9 @@
 package ru.kiryu.demo.memory.implementation;
 
 import ru.kiryu.demo.memory.MemoryConnection;
-import ru.kiryu.demo.objects.Card;
-import ru.kiryu.demo.objects.Folder;
-import ru.kiryu.demo.objects.Module;
+import ru.kiryu.demo.entity.Card;
+import ru.kiryu.demo.entity.Folder;
+import ru.kiryu.demo.entity.Module;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -11,6 +11,7 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -246,6 +247,29 @@ public abstract class CachedConnection implements MemoryConnection {
         return findSubfolders(parent).stream().filter(f -> f.name().equalsIgnoreCase(name.strip())).toList();
     }
 
+    @Override
+    public List<Folder> searchFolders(String text) {
+        String needle = normalize(text);
+        return folders.values().stream()
+                .filter(f -> !f.isRoot() && normalize(f.name()).contains(needle))
+                .toList();
+    }
+
+    @Override
+    public List<Module> searchModules(String text) {
+        String needle = normalize(text);
+        return modules.values().stream().filter(m -> normalize(m.name()).contains(needle)).toList();
+    }
+
+    @Override
+    public List<Card> searchCards(String text) {
+        String needle = normalize(text);
+        return cards.values().stream()
+                .filter(c -> normalize(c.name()).contains(needle) || normalize(c.topic()).contains(needle)
+                        || normalize(c.body()).contains(needle))
+                .toList();
+    }
+
     // ================= удаление
 
     @Override
@@ -306,6 +330,11 @@ public abstract class CachedConnection implements MemoryConnection {
     }
 
     // ================= внутренние помощники
+
+    /** Приводит текст к виду, пригодному для сравнения без учёта регистра. */
+    private static String normalize(String text) {
+        return text.strip().toLowerCase(Locale.ROOT);
+    }
 
     /** Имена всего, что лежит в папке (подпапки и модули), кроме указанных самих объектов. */
     private List<String> directoryNames(long folderId, long exceptModuleId, long exceptFolderId) {

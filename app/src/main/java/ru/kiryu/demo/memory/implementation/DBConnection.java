@@ -1,9 +1,9 @@
 package ru.kiryu.demo.memory.implementation;
 
 import ru.kiryu.demo.memory.MemoryConnection;
-import ru.kiryu.demo.objects.Card;
-import ru.kiryu.demo.objects.Folder;
-import ru.kiryu.demo.objects.Module;
+import ru.kiryu.demo.entity.Card;
+import ru.kiryu.demo.entity.Folder;
+import ru.kiryu.demo.entity.Module;
 
 import java.time.LocalDateTime;
 import java.util.Collection;
@@ -47,6 +47,9 @@ public class DBConnection implements MemoryConnection {
     @Override public List<Module> findModulesByName(String name, Folder folder) { throw notImplemented(); }
     @Override public List<Folder> findFoldersByName(String name) { throw notImplemented(); }
     @Override public List<Folder> findFoldersByName(String name, Folder parent) { throw notImplemented(); }
+    @Override public List<Folder> searchFolders(String text) { throw notImplemented(); }
+    @Override public List<Module> searchModules(String text) { throw notImplemented(); }
+    @Override public List<Card> searchCards(String text) { throw notImplemented(); }
     @Override public void delete(Card card) { throw notImplemented(); }
     @Override public void delete(Module module) { throw notImplemented(); }
     @Override public void delete(Folder folder) { throw notImplemented(); }

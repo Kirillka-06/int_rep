@@ -1,6 +1,6 @@
-package ru.kiryu.demo.objects;
+package ru.kiryu.demo.entity;
 
-/** Общие проверки полей объектов. Виден только внутри пакета objects. */
+/** Общие проверки полей объектов. Виден только внутри пакета entity. */
 final class Check {
 
     private Check() {

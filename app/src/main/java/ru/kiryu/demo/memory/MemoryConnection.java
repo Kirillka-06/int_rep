@@ -1,8 +1,8 @@
 package ru.kiryu.demo.memory;
 
-import ru.kiryu.demo.objects.Card;
-import ru.kiryu.demo.objects.Folder;
-import ru.kiryu.demo.objects.Module;
+import ru.kiryu.demo.entity.Card;
+import ru.kiryu.demo.entity.Folder;
+import ru.kiryu.demo.entity.Module;
 
 import java.time.LocalDateTime;
 import java.util.Collection;
@@ -78,6 +78,17 @@ public interface MemoryConnection extends AutoCloseable {
     List<Folder> findFoldersByName(String name);
 
     List<Folder> findFoldersByName(String name, Folder parent);
+
+    // ---- поиск по части названия (без учёта регистра)
+
+    /** Папки, в названии которых есть указанный текст. Корневая папка не ищется. */
+    List<Folder> searchFolders(String text);
+
+    /** Модули, в названии которых есть указанный текст. */
+    List<Module> searchModules(String text);
+
+    /** Карты, в названии или в содержимом которых есть указанный текст. */
+    List<Card> searchCards(String text);
 
     // ---- удаление
 

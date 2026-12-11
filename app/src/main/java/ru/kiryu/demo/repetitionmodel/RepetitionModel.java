@@ -1,6 +1,6 @@
 package ru.kiryu.demo.repetitionmodel;
 
-import ru.kiryu.demo.objects.state.CardReviewState;
+import ru.kiryu.demo.entity.state.CardReviewState;
 
 import java.time.LocalDateTime;
 

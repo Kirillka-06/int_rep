@@ -1,10 +1,13 @@
 package ru.kiryu.demo.userinterface.implementation;
 
-import ru.kiryu.demo.objects.Card;
-import ru.kiryu.demo.objects.Folder;
-import ru.kiryu.demo.objects.Module;
+import ru.kiryu.demo.entity.Card;
+import ru.kiryu.demo.entity.Entity;
+import ru.kiryu.demo.entity.Folder;
+import ru.kiryu.demo.entity.Module;
 import ru.kiryu.demo.repetitionmodel.Rating;
+import ru.kiryu.demo.service.ContentSummary;
 import ru.kiryu.demo.service.ScheduleEntry;
+import ru.kiryu.demo.service.SearchResult;
 import ru.kiryu.demo.service.StudyService;
 import ru.kiryu.demo.userinterface.UserInterface;
 
@@ -28,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -101,8 +105,9 @@ public class CommandLineInterface implements UserInterface {
         out.println(" 3. Создать новую папку");
         out.println(" 4. Посмотреть расписание");
         out.println(" 5. Изменить текущие дату и время");
-        out.println(" 6. Просмотр материалов");
+        out.println(" 6. Просмотр и редактирование материалов");
         out.println(" 7. Повторение материалов");
+        out.println(" 8. Найти");
         out.println(" 0. Выход");
     }
 
@@ -116,6 +121,7 @@ public class CommandLineInterface implements UserInterface {
             case "5" -> changeTime();
             case "6" -> browseMaterials();
             case "7" -> reviewMenu();
+            case "8" -> search();
             case "0" -> {
                 return false;
             }
@@ -229,12 +235,17 @@ public class CommandLineInterface implements UserInterface {
 
     private void createCard() {
         out.println("-- Новая карта --");
-        String name = readLine("Название / вопрос (Enter - отмена): ");
+        String name = readLine("Название для дерева материалов (Enter - отмена): ");
         if (name.isEmpty()) {
             out.println("Отменено.");
             return;
         }
-        String body = readLine("Содержимое / ответ (Enter - отмена): ");
+        String topic = readLine("Тема - о чём карта, в общих словах (Enter - отмена): ");
+        if (topic.isEmpty()) {
+            out.println("Отменено.");
+            return;
+        }
+        String body = readLine("Содержание - что нужно повторять (Enter - отмена): ");
         if (body.isEmpty()) {
             out.println("Отменено.");
             return;
@@ -247,7 +258,7 @@ public class CommandLineInterface implements UserInterface {
         }
         while (true) {
             try {
-                Card card = service.createCard(name, body, module.get());
+                Card card = service.createCard(name, topic, body, module.get());
                 out.println("Карта '" + card.name() + "' создана в " + service.pathOf(module.get()) + ".");
                 return;
             } catch (IllegalArgumentException e) {
@@ -384,26 +395,447 @@ public class CommandLineInterface implements UserInterface {
         }
     }
 
-    // ================= просмотр материалов (без теста)
+    // ================= дерево материалов: просмотр, изменение, перемещение, удаление, поиск
+
+    /** Команда: verb "e" (изменить), "m" (переместить), "d" (удалить), "f" (найти) или пустой (номер / текст). */
+    private record Command(String verb, String argument) {
+    }
+
+    private static Command parseCommand(String line) {
+        String[] parts = line.strip().split("\\s+", 2);
+        String argument = parts.length > 1 ? parts[1].strip() : "";
+        return switch (parts[0].toLowerCase()) {
+            case "e", "edit" -> new Command("e", argument);
+            case "m", "move" -> new Command("m", argument);
+            case "d", "del", "delete" -> new Command("d", argument);
+            case "f", "find" -> new Command("f", argument);
+            default -> new Command("", line.strip());
+        };
+    }
+
+    /** Номер из команды; если он не указан, спрашивает. @return индекс (с нуля) или -1 */
+    private int resolveIndex(Command command, int size) {
+        if (command.argument().isEmpty()) {
+            return chooseIndex("Номер (Enter - отмена): ", size);
+        }
+        int index = parseIndex(command.argument(), size);
+        if (index < 0) {
+            out.println("Нет такого номера.");
+        }
+        return index;
+    }
+
+    /** Выполняет действие; ошибка проверки не выбрасывает из просмотра, а печатается. */
+    private void safely(Runnable action) {
+        try {
+            action.run();
+        } catch (IllegalArgumentException e) {
+            out.println("Ошибка: " + e.getMessage());
+        }
+    }
+
+    /** Изменить название, переместить или удалить: одна логика для папки, модуля и карты. */
+    private void applyAction(String verb, Entity entity) {
+        safely(() -> {
+            switch (verb) {
+                case "e" -> editEntity(entity);
+                case "m" -> moveEntity(entity);
+                default -> deleteEntity(entity);
+            }
+        });
+    }
 
     private void browseMaterials() {
-        out.println("-- Просмотр материалов --");
-        out.println("Выберите модуль:");
-        Optional<Module> module = pickModule(false);
-        if (module.isEmpty()) {
+        out.println("-- Просмотр и редактирование материалов --");
+        browse(service.rootFolder(), null);
+    }
+
+    /**
+     * Дерево материалов. Уровень - это папка (внутри папки и модули) или модуль (внутри карты).
+     * Номер открывает папку или модуль; карта открывается на своей странице. "e N" меняет название,
+     * "m N" переносит (папки и модули со всем содержимым), "d N" удаляет, "f ТЕКСТ" ищет внутри
+     * текущего уровня (рекурсивно). 0 - на уровень выше, q - в меню.
+     *
+     * @param start      с какого уровня начать (папка или модуль)
+     * @param cardToOpen если не null, сначала открыть страницу этой карты
+     */
+    private void browse(Entity start, Card cardToOpen) {
+        Entity location = start;
+        if (cardToOpen != null) {
+            cardPage(cardToOpen);
+        }
+        while (true) {
+            Optional<Entity> fresh = service.reload(location);
+            location = fresh.orElse(service.rootFolder());
+            List<Entity> items = service.children(location);
+            printLocation(location, items);
+            Optional<Entity> parent = service.parentOf(location);
+            out.println("  номер - открыть, e N - изменить название, m N - переместить, d N - удалить,"
+                    + " f ТЕКСТ - найти здесь, 0 - " + (parent.isPresent() ? "наверх, q - в меню" : "выход"));
+            String line = readLine("> ");
+            if (line.equalsIgnoreCase("q")) {
+                return;
+            }
+            if (line.equals("0")) {
+                if (parent.isEmpty()) {
+                    return;
+                }
+                location = parent.get();
+                continue;
+            }
+            Command command = parseCommand(line);
+            if (command.verb().equals("f")) {
+                String text = command.argument();
+                if (text.isEmpty()) {
+                    text = readLine("Что искать здесь? (Enter - отмена): ");
+                    if (text.isEmpty()) {
+                        continue;
+                    }
+                }
+                Outcome outcome = showResults(text, location, "назад к дереву");
+                if (outcome.quit()) {
+                    return;
+                }
+                if (outcome.target() != null) {
+                    Entity target = outcome.target();
+                    location = service.parentOf(target).orElse(service.rootFolder());
+                    if (target instanceof Card card) {
+                        cardPage(card);
+                    }
+                }
+                continue;
+            }
+            if (command.verb().isEmpty()) {
+                int opened = parseIndex(command.argument(), items.size());
+                if (opened < 0) {
+                    out.println("Не понял команду.");
+                } else if (items.get(opened) instanceof Card card) {
+                    cardPage(card);
+                } else {
+                    location = items.get(opened);
+                }
+                continue;
+            }
+            int index = resolveIndex(command, items.size());
+            if (index >= 0) {
+                applyAction(command.verb(), items.get(index));
+            }
+        }
+    }
+
+    private void printLocation(Entity location, List<Entity> items) {
+        out.println();
+        if (location instanceof Folder folder) {
+            out.println("Папка: " + service.pathOf(folder));
+        } else if (location instanceof Module module) {
+            out.println("Модуль " + service.pathOf(module) + ", карт: " + items.size());
+        }
+        for (int i = 0; i < items.size(); i++) {
+            out.printf("  %d. %s%n", i + 1, label(items.get(i)));
+        }
+        if (items.isEmpty()) {
+            out.println(location instanceof Module ? "  (в модуле пока нет карт)" : "  (пусто)");
+        }
+    }
+
+    private static String label(Entity entity) {
+        if (entity instanceof Folder) {
+            return "[папка] " + entity.name();
+        }
+        if (entity instanceof Module) {
+            return "[модуль] " + entity.name();
+        }
+        return entity.name();
+    }
+
+    /** Личная страница карты: название, тема и (возможно большое) содержание. */
+    private void cardPage(Card opened) {
+        while (true) {
+            Optional<Entity> fresh = service.reload(opened);
+            if (fresh.isEmpty()) {
+                return;
+            }
+            Card card = (Card) fresh.get();
+            out.println();
+            out.println("Карта: " + card.name());
+            out.println("Модуль: " + service.modulePathOf(card));
+            out.println("Тема: " + card.topic());
+            out.println("Содержание:");
+            out.println(card.body());
+            LocalDateTime due = card.state().due();
+            Duration until = Duration.between(service.now(), due);
+            out.println("Следующее повторение: " + fmt(due)
+                    + (until.isNegative() || until.isZero() ? " (время пришло)" : " (через " + fmtDuration(until) + ")"));
+            out.println("  1 - изменить тему, 2 - изменить содержание, 0 - вернуться к модулю");
+            switch (readLine("> ")) {
+                case "0" -> {
+                    return;
+                }
+                case "1" -> safely(() -> changeCardTopic(card));
+                case "2" -> safely(() -> changeCardBody(card));
+                default -> out.println("Не понял команду.");
+            }
+        }
+    }
+
+    private void editEntity(Entity entity) {
+        out.println((entity instanceof Folder ? "Папка: " : entity instanceof Module ? "Модуль: " : "Карта: ")
+                + service.pathOf(entity));
+        askRename(entity.name(), name -> service.rename(entity, name).name());
+    }
+
+    private void moveEntity(Entity entity) {
+        if (entity instanceof Folder folder) {
+            moveFolder(folder);
+        } else if (entity instanceof Module module) {
+            moveModule(module);
+        } else {
+            moveCard((Card) entity);
+        }
+    }
+
+    private void deleteEntity(Entity entity) {
+        if (entity instanceof Folder folder) {
+            deleteFolder(folder);
+        } else if (entity instanceof Module module) {
+            deleteModule(module);
+        } else {
+            deleteCard((Card) entity);
+        }
+    }
+
+    private void moveFolder(Folder folder) {
+        ContentSummary summary = service.summarize(folder);
+        out.println("Папка " + service.pathOf(folder) + " переедет вместе с содержимым: папок "
+                + summary.folders() + ", модулей " + summary.modules() + ", карт " + summary.cards() + ".");
+        out.println("Выберите папку, КУДА переместить:");
+        Optional<Folder> target = pickFolder();
+        if (target.isEmpty()) {
+            out.println("Отменено.");
             return;
         }
-        List<Card> cards = service.cards(module.get());
-        out.println();
-        out.println("Модуль " + service.pathOf(module.get()) + ", карт: " + cards.size());
-        if (cards.isEmpty()) {
-            out.println("  (в модуле пока нет карт)");
+        String before = service.pathOf(folder);
+        Folder moved = service.moveFolder(folder, target.get());
+        out.println("Перемещено: " + before + " -> " + service.pathOf(moved));
+    }
+
+    private void moveModule(Module module) {
+        out.println("Модуль " + service.pathOf(module) + " переедет вместе с картами.");
+        out.println("Выберите папку, КУДА переместить:");
+        Optional<Folder> target = pickFolder();
+        if (target.isEmpty()) {
+            out.println("Отменено.");
+            return;
         }
-        for (int i = 0; i < cards.size(); i++) {
-            Card card = cards.get(i);
-            out.printf("%d. %s%n   %s%n   следующее повторение: %s%n",
-                    i + 1, card.name(), card.body(), fmt(card.state().due()));
+        String before = service.pathOf(module);
+        Module moved = service.moveModule(module, target.get());
+        out.println("Перемещено: " + before + " -> " + service.pathOf(moved));
+    }
+
+    private void moveCard(Card card) {
+        out.println("Карта '" + card.name() + "' (сейчас в " + service.modulePathOf(card) + ").");
+        out.println("Выберите модуль, КУДА переместить:");
+        Optional<Module> target = pickModule(true);
+        if (target.isEmpty()) {
+            out.println("Отменено.");
+            return;
         }
+        String before = service.modulePathOf(card);
+        service.moveCard(card, target.get());
+        out.println("Карта '" + card.name() + "' перемещена: " + before + " -> " + service.pathOf(target.get()));
+    }
+
+    /** Спрашивает новое название; при повторе названия в этом месте показывает ошибку и спрашивает снова. */
+    private void askRename(String currentName, Function<String, String> rename) {
+        while (true) {
+            String name = readLine("Новое название (Enter - отмена): ");
+            if (name.isEmpty()) {
+                out.println("Отменено.");
+                return;
+            }
+            if (name.equals(currentName)) {
+                out.println("Название не изменилось.");
+                return;
+            }
+            try {
+                out.println("Название изменено: '" + rename.apply(name) + "'.");
+                return;
+            } catch (IllegalArgumentException e) {
+                out.println("Ошибка: " + e.getMessage());
+            }
+        }
+    }
+
+    private void changeCardTopic(Card card) {
+        String topic = readLine("Новая тема (Enter - отмена): ");
+        if (topic.isEmpty()) {
+            out.println("Отменено.");
+            return;
+        }
+        if (topic.equals(card.topic())) {
+            out.println("Тема не изменилась.");
+            return;
+        }
+        service.changeCardTopic(card, topic);
+        out.println("Тема изменена. Прогресс запоминания не затронут.");
+    }
+
+    private void changeCardBody(Card card) {
+        String body = readLine("Новое содержание (Enter - отмена): ");
+        if (body.isEmpty()) {
+            out.println("Отменено.");
+            return;
+        }
+        if (body.equals(card.body())) {
+            out.println("Содержание не изменилось.");
+            return;
+        }
+        out.println("Если материал изменился сильно, прогресс лучше обнулить: карта станет новой"
+                + " и сразу попадёт в очередь повторения.");
+        boolean reset = askYesNo("Обнулить прогресс запоминания?");
+        service.changeCardBody(card, body, reset);
+        out.println("Содержание изменено. " + (reset ? "Прогресс обнулён." : "Прогресс сохранён."));
+    }
+
+    private void deleteFolder(Folder folder) {
+        ContentSummary summary = service.summarize(folder);
+        out.println("Папка " + service.pathOf(folder) + " содержит: папок " + summary.folders()
+                + ", модулей " + summary.modules() + ", карт " + summary.cards() + ".");
+        if (!summary.isEmpty()) {
+            out.println("ВНИМАНИЕ: всё содержимое будет удалено без возможности восстановления.");
+        }
+        if (askYesNo("Удалить папку?")) {
+            service.deleteFolder(folder);
+            out.println("Папка удалена.");
+        } else {
+            out.println("Отменено.");
+        }
+    }
+
+    private void deleteModule(Module module) {
+        ContentSummary summary = service.summarize(module);
+        out.println("Модуль " + service.pathOf(module) + " содержит карт: " + summary.cards() + ".");
+        if (!summary.isEmpty()) {
+            out.println("ВНИМАНИЕ: все карты модуля будут удалены без возможности восстановления.");
+        }
+        if (askYesNo("Удалить модуль?")) {
+            service.deleteModule(module);
+            out.println("Модуль удалён.");
+        } else {
+            out.println("Отменено.");
+        }
+    }
+
+    private void deleteCard(Card card) {
+        if (askYesNo("Удалить карту '" + card.name() + "'?")) {
+            service.deleteCard(card);
+            out.println("Карта удалена.");
+        } else {
+            out.println("Отменено.");
+        }
+    }
+
+    // ================= поиск
+
+    /**
+     * Итог показа результатов поиска: перейти к объекту в дереве (target), вернуться назад
+     * (оба поля пусты) или выйти в главное меню (quit).
+     */
+    private record Outcome(Entity target, boolean quit) {
+        static final Outcome BACK = new Outcome(null, false);
+        static final Outcome QUIT = new Outcome(null, true);
+    }
+
+    /**
+     * Поиск из главного меню - по всем материалам. Результаты показываются со своей панелью;
+     * номер переносит в дерево просмотра (вернуться к поиску можно только через меню).
+     * Чтобы найти саму букву q, введите \q (обратная косая черта в начале убирается).
+     */
+    private void search() {
+        out.println("-- Поиск (по названиям папок и модулей, по названию, теме и содержанию карт) --");
+        while (true) {
+            String text = readLine("Что искать? (q - в меню, \\q - искать букву q): ");
+            if (text.isEmpty() || text.equalsIgnoreCase("q")) {
+                return;
+            }
+            // Экранирование: обратная косая черта в начале убирается, остальное ищется как есть.
+            if (text.startsWith("\\")) {
+                text = text.substring(1);
+            }
+            if (service.search(text).isEmpty()) {
+                out.println("Ничего не найдено.");
+                continue;
+            }
+            Outcome outcome = showResults(text, null, "новый поиск");
+            if (outcome.quit()) {
+                return;
+            }
+            if (outcome.target() != null) {
+                Entity target = outcome.target();
+                Entity level = service.parentOf(target).orElse(service.rootFolder());
+                browse(level, target instanceof Card card ? card : null);
+                return;
+            }
+        }
+    }
+
+    /**
+     * Список результатов с панелью действий. Список пересчитывается после каждого действия,
+     * поэтому удалённое или перемещённое из него пропадает.
+     *
+     * @param scope     где искать (папка или модуль) или null - везде
+     * @param backLabel как называется выход по 0
+     */
+    private Outcome showResults(String text, Entity scope, String backLabel) {
+        while (true) {
+            List<SearchResult> results = scope == null ? service.search(text) : service.search(text, scope);
+            if (results.isEmpty()) {
+                out.println("По запросу '" + text + "' больше ничего не найдено.");
+                return Outcome.BACK;
+            }
+            out.println();
+            out.println("Найдено: " + results.size());
+            for (int i = 0; i < results.size(); i++) {
+                out.printf("  %d. %s%n", i + 1, describe(results.get(i)));
+            }
+            out.println("  номер - перейти к объекту, e N - изменить название, m N - переместить,"
+                    + " d N - удалить, 0 - " + backLabel + ", q - в меню");
+            String line = readLine("> ");
+            if (line.equalsIgnoreCase("q")) {
+                return Outcome.QUIT;
+            }
+            if (line.equals("0")) {
+                return Outcome.BACK;
+            }
+            Command command = parseCommand(line);
+            if (command.verb().equals("f")) {
+                out.println("Не понял команду.");
+                continue;
+            }
+            if (command.verb().isEmpty()) {
+                int index = parseIndex(command.argument(), results.size());
+                if (index < 0) {
+                    out.println("Не понял команду.");
+                    continue;
+                }
+                return new Outcome(results.get(index).entity(), false);
+            }
+            int index = resolveIndex(command, results.size());
+            if (index >= 0) {
+                applyAction(command.verb(), results.get(index).entity());
+            }
+        }
+    }
+
+    private static String describe(SearchResult result) {
+        Entity entity = result.entity();
+        if (entity instanceof Folder) {
+            return "[папка]  " + result.path();
+        }
+        if (entity instanceof Module) {
+            return "[модуль] " + result.path();
+        }
+        return "[карта]  " + entity.name() + "  [" + result.path() + "]";
     }
 
     // ================= расписание
@@ -570,11 +1002,11 @@ public class CommandLineInterface implements UserInterface {
             if (late.compareTo(LATE_THRESHOLD) >= 0) {
                 out.println("(опоздание: " + fmtDuration(late) + ")");
             }
-            out.println("Вопрос: " + card.name());
-            if (readLine("[Enter - показать ответ, q - закончить] ").equalsIgnoreCase("q")) {
+            out.println("Тема: " + card.topic() + "  (карта: " + card.name() + ")");
+            if (readLine("[Enter - показать содержание, q - закончить] ").equalsIgnoreCase("q")) {
                 break;
             }
-            out.println("Ответ:  " + card.body());
+            out.println("Содержание: " + card.body());
             Rating rating = askRating();
             if (rating == null) {
                 break;

@@ -1,6 +1,6 @@
 package ru.kiryu.demo.service;
 
-import ru.kiryu.demo.objects.Card;
+import ru.kiryu.demo.entity.Card;
 
 import java.time.LocalDateTime;
 
