@@ -20,6 +20,10 @@ dependencies {
     // This dependency is used by the application.
     implementation(libs.guava)
 
+    // Веб-интерфейс: встроенный Tomcat (сервлеты) и Jasper (компилятор JSP)
+    implementation(libs.tomcat.embed.core)
+    implementation(libs.tomcat.embed.jasper)
+
     // JDBC-драйвер PostgreSQL: нужен только во время работы (DBConnection использует стандартный java.sql)
     runtimeOnly(libs.postgresql)
 }

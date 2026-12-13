@@ -4,7 +4,10 @@
 [versions]
 guava = "33.7.2-jre"
 postgresql = "42.7.10"
+tomcat = "11.0.24"
 
 [libraries]
 guava = { module = "com.google.guava:guava", version.ref = "guava" }
 postgresql = { module = "org.postgresql:postgresql", version.ref = "postgresql" }
+tomcat-embed-core = { module = "org.apache.tomcat.embed:tomcat-embed-core", version.ref = "tomcat" }
+tomcat-embed-jasper = { module = "org.apache.tomcat.embed:tomcat-embed-jasper", version.ref = "tomcat" }
