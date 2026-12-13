@@ -1,5 +1,7 @@
 package ru.kiryu.demo;
 
+import ru.kiryu.demo.memory.MemoryConnection;
+import ru.kiryu.demo.memory.implementation.DBConnection;
 import ru.kiryu.demo.memory.implementation.InMemoryConnection;
 import ru.kiryu.demo.entity.Card;
 import ru.kiryu.demo.entity.Folder;
@@ -20,6 +22,9 @@ import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.Statement;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -36,7 +41,8 @@ public class SelfCheck {
 
     public static void main(String[] args) {
         testSm2();
-        testMemoryContract();
+        testMemoryContract(new InMemoryConnection(), "Memory");
+        testDatabase();
         testService();
         testCliScenario();
         testCliErrorsAndEof();
@@ -88,9 +94,9 @@ public class SelfCheck {
 
     // ================= контракт хранилища
 
-    private static void testMemoryContract() {
-        System.out.println("-- Memory");
-        InMemoryConnection memory = new InMemoryConnection();
+    /** Один контракт для всех реализаций хранилища: на входе пустое хранилище. */
+    private static void testMemoryContract(MemoryConnection memory, String label) {
+        System.out.println("-- " + label);
         SM2State state = new SM2State(T0, null, 2.5, 0, 0);
 
         Folder root = memory.rootFolder();
@@ -134,6 +140,80 @@ public class SelfCheck {
         check(memory.findAllCards().isEmpty() && memory.findModule(english.id()).isEmpty()
                 && memory.findFolder(deep.id()).isEmpty() && memory.findFolder(langs.id()).isEmpty(), "каскадное удаление папки");
         check(memory.findSubfolders(root).isEmpty(), "корень остался пустым");
+    }
+
+    // ================= PostgreSQL (только если задана TEST_DB_URL)
+
+    /**
+     * Запускается, когда задана переменная TEST_DB_URL (и при необходимости TEST_DB_USER, TEST_DB_PASSWORD).
+     * База ОЧИЩАЕТСЯ (drop schema public), поэтому в адресе обязательно должно быть слово test.
+     */
+    private static void testDatabase() {
+        String url = System.getenv("TEST_DB_URL");
+        if (url == null || url.isBlank()) {
+            System.out.println("-- PostgreSQL: пропущено (не задана TEST_DB_URL)");
+            return;
+        }
+        if (!url.toLowerCase().contains("test")) {
+            check(false, "TEST_DB_URL должен указывать на тестовую базу (в адресе слово test): базу очищают");
+            return;
+        }
+        String user = System.getenv("TEST_DB_USER") == null ? "postgres" : System.getenv("TEST_DB_USER");
+        String password = System.getenv("TEST_DB_PASSWORD") == null ? "" : System.getenv("TEST_DB_PASSWORD");
+        DBConnection.Config config = new DBConnection.Config(url, user, password);
+
+        resetSchema(config);
+        try {
+            DBConnection.open(config, false).close();
+            check(false, "пустая база: ожидалось SchemaException EMPTY");
+        } catch (DBConnection.SchemaException e) {
+            check(e.status() == DBConnection.SchemaStatus.EMPTY, "пустая база: статус EMPTY");
+        }
+        try (DBConnection db = DBConnection.open(config, true)) {
+            testMemoryContract(db, "PostgreSQL: контракт хранилища");
+        }
+
+        resetSchema(config);
+        try (DBConnection db = DBConnection.open(config, true)) {
+            StudyService service = new StudyService(db, new SM2(), fixedTime());
+            Folder langs = service.createFolder("Языки", service.rootFolder());
+            Module english = service.createModule("Английский", langs);
+            Card apple = service.answer(service.createCard("apple", "Тема", "яблоко", english), Rating.GOOD);
+            service.moveFolder(langs, service.createFolder("Архив", service.rootFolder()));
+            check(service.pathOf(english).equals("/Архив/Языки/Английский"), "PostgreSQL: перемещение папки меняет пути вложенного");
+            check(service.search("ЯБЛОК").size() == 1 && service.search("языки").size() == 1,
+                    "PostgreSQL: поиск без учёта регистра по кириллице");
+            service.switchModel(new SM2());
+            db.setSetting("model", "SM2");
+            check(db.findCard(apple.id()).orElseThrow().state().equals(apple.state()), "PostgreSQL: состояние SM2 читается так, как записано");
+            db.saveAll(java.util.List.of(apple.withState(new FSRSState(T0, null, 1.5, 5.0, 0))));
+            check(db.findCard(apple.id()).orElseThrow().state() instanceof FSRSState, "PostgreSQL: смена типа состояния переносит строку между таблицами");
+        }
+        try (DBConnection db = DBConnection.open(config, false)) {
+            check(db.getSetting("model").orElse("").equals("SM2") && db.findAllCards().size() == 1,
+                    "PostgreSQL: данные сохранились после переподключения");
+        }
+
+        executeRaw(config, "DROP TABLE cards CASCADE");
+        try {
+            DBConnection.open(config, true).close();
+            check(false, "неполная структура: ожидалось SchemaException INCOMPATIBLE");
+        } catch (DBConnection.SchemaException e) {
+            check(e.status() == DBConnection.SchemaStatus.INCOMPATIBLE, "неполная структура: статус INCOMPATIBLE, поверх не создаётся");
+        }
+    }
+
+    private static void resetSchema(DBConnection.Config config) {
+        executeRaw(config, "DROP SCHEMA public CASCADE; CREATE SCHEMA public");
+    }
+
+    private static void executeRaw(DBConnection.Config config, String sql) {
+        try (Connection connection = DriverManager.getConnection(config.url(), config.user(), config.password());
+             Statement statement = connection.createStatement()) {
+            statement.execute(sql);
+        } catch (java.sql.SQLException e) {
+            throw new IllegalStateException("SQL не выполнен: " + e.getMessage(), e);
+        }
     }
 
     // ================= сервис

@@ -19,6 +19,9 @@ repositories {
 dependencies {
     // This dependency is used by the application.
     implementation(libs.guava)
+
+    // JDBC-драйвер PostgreSQL: нужен только во время работы (DBConnection использует стандартный java.sql)
+    runtimeOnly(libs.postgresql)
 }
 
 testing {
@@ -41,4 +44,10 @@ java {
 application {
     // Define the main class for the application.
     mainClass = "ru.kiryu.demo.Main"
+}
+
+// Без этого "gradlew run" не передаёт программе ввод с клавиатуры.
+tasks.named<JavaExec>("run") {
+    standardInput = System.`in`
+    systemProperty("app.encoding", "UTF-8")
 }
