@@ -1,0 +1,23 @@
+# Gradle / Kotlin
+.gradle/
+build/
+.kotlin/
+
+# Скомпилированные классы из IDE
+bin/
+
+# Файлы IDE
+.idea/
+*.iml
+.vscode/
+.classpath
+.project
+.settings/
+
+# ОС
+.DS_Store
+Thumbs.db
+
+# Локальные настройки и данные программы
+local.properties
+data/
