@@ -15,6 +15,7 @@ import ru.kiryu.demo.userinterface.implementation.CommandLineInterface;
 import ru.kiryu.demo.userinterface.implementation.ConsoleEncoding;
 import ru.kiryu.demo.userinterface.implementation.DatabaseSetupDialog;
 import ru.kiryu.demo.userinterface.implementation.GraphicalUserInterface;
+import ru.kiryu.demo.userinterface.implementation.web.WebInterface;
 
 import java.io.BufferedReader;
 import java.io.FileDescriptor;
@@ -28,7 +29,7 @@ import java.nio.file.Path;
  * Это единственное место, где вызываются конструкторы реализаций.
  * <p>
  * Параметры командной строки (все необязательные):
- * {@code --storage memory|json|file|db}, {@code --path <путь или адрес>}, {@code --ui cli|gui}.
+ * {@code --storage memory|json|file|db}, {@code --path <путь или адрес>}, {@code --ui cli|gui|web}, {@code --port 8080} (для web).
  * <p>
  * Для {@code --storage db} адрес и учётные данные берутся из переменных окружения
  * ({@code DB_URL} или {@code DB_HOST}, {@code DB_PORT}, {@code DB_NAME}; {@code DB_USER}, {@code DB_PASSWORD});
@@ -48,7 +49,7 @@ public class App implements AutoCloseable {
         try {
             RepetitionModel model = createModel(memory.getSetting("model").orElse(SM2.NAME));
             StudyService service = new StudyService(memory, model, new TimeProvider());
-            this.ui = createUserInterface(options.ui(), service, in, out);
+            this.ui = createUserInterface(options, service, in, out);
         } catch (RuntimeException e) {
             memory.close();
             throw e;
@@ -92,23 +93,26 @@ public class App implements AutoCloseable {
         };
     }
 
-    private static UserInterface createUserInterface(String type, StudyService service,
+    private static UserInterface createUserInterface(Options options, StudyService service,
                                                      BufferedReader in, PrintStream out) {
-        return switch (type) {
+        return switch (options.ui()) {
             case "cli" -> new CommandLineInterface(service, in, out);
             case "gui" -> new GraphicalUserInterface(service);
-            default -> throw new IllegalArgumentException("Неизвестный интерфейс: " + type + " (доступно: cli, gui)");
+            case "web" -> new WebInterface(service, options.port(), out);
+            default -> throw new IllegalArgumentException(
+                    "Неизвестный интерфейс: " + options.ui() + " (доступно: cli, gui, web)");
         };
     }
 
     // ================= параметры запуска
 
-    private record Options(String storage, String path, String ui) {
+    private record Options(String storage, String path, String ui, int port) {
 
         static Options parse(String[] args) {
             String storage = "memory";
             String path = null;
             String ui = "cli";
+            int port = 8080;
             for (int i = 0; i < args.length; i += 2) {
                 if (i + 1 >= args.length) {
                     throw new IllegalArgumentException("У параметра " + args[i] + " нет значения");
@@ -117,10 +121,23 @@ public class App implements AutoCloseable {
                     case "--storage" -> storage = args[i + 1];
                     case "--path" -> path = args[i + 1];
                     case "--ui" -> ui = args[i + 1];
+                    case "--port" -> port = parsePort(args[i + 1]);
                     default -> throw new IllegalArgumentException("Неизвестный параметр: " + args[i]);
                 }
             }
-            return new Options(storage, path, ui);
+            return new Options(storage, path, ui, port);
+        }
+
+        private static int parsePort(String text) {
+            try {
+                int port = Integer.parseInt(text);
+                if (port >= 1 && port <= 65535) {
+                    return port;
+                }
+            } catch (NumberFormatException ignored) {
+                // сообщение ниже
+            }
+            throw new IllegalArgumentException("Порт должен быть числом от 1 до 65535: " + text);
         }
     }
 }

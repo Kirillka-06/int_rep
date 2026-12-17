@@ -78,6 +78,10 @@ public class StudyService {
         return memory.findModule(id);
     }
 
+    public Optional<Card> findCard(long id) {
+        return memory.findCard(id);
+    }
+
     public Optional<Folder> findFolder(long id) {
         return memory.findFolder(id);
     }
