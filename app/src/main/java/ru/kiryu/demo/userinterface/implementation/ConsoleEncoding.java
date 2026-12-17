@@ -15,16 +15,16 @@ import java.nio.charset.StandardCharsets;
  * </ol>
  * Если получилась чистая ASCII (так бывает при ненастроенной локали), берётся UTF-8.
  */
-final class ConsoleEncoding {
+public final class ConsoleEncoding {
 
     private ConsoleEncoding() {
     }
 
-    static Charset input() {
+    public static Charset input() {
         return resolve("stdin.encoding", "stdout.encoding", "sun.stdout.encoding");
     }
 
-    static Charset output() {
+    public static Charset output() {
         return resolve("stdout.encoding", "sun.stdout.encoding");
     }
 

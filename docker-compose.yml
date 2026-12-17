@@ -1,0 +1,24 @@
+# PostgreSQL в контейнере для разработки: docker compose up -d
+# Настройки берутся из файла .env рядом (см. .env.example); его же читает и сама программа.
+services:
+  db:
+    image: postgres:17
+    container_name: interval-repetition-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-interval_repetition}
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-change_me}
+    ports:
+      # слева порт на вашем компьютере; если локальный PostgreSQL уже занимает 5432, поставьте DB_PORT=5433
+      - "${DB_PORT:-5433}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-postgres} -d ${DB_NAME:-interval_repetition}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:

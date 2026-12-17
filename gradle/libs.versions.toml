@@ -3,6 +3,8 @@
 
 [versions]
 guava = "33.7.2-jre"
+postgresql = "42.7.10"
 
 [libraries]
 guava = { module = "com.google.guava:guava", version.ref = "guava" }
+postgresql = { module = "org.postgresql:postgresql", version.ref = "postgresql" }

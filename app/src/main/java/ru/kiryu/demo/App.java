@@ -12,8 +12,15 @@ import ru.kiryu.demo.service.StudyService;
 import ru.kiryu.demo.time.TimeProvider;
 import ru.kiryu.demo.userinterface.UserInterface;
 import ru.kiryu.demo.userinterface.implementation.CommandLineInterface;
+import ru.kiryu.demo.userinterface.implementation.ConsoleEncoding;
+import ru.kiryu.demo.userinterface.implementation.DatabaseSetupDialog;
 import ru.kiryu.demo.userinterface.implementation.GraphicalUserInterface;
 
+import java.io.BufferedReader;
+import java.io.FileDescriptor;
+import java.io.FileOutputStream;
+import java.io.InputStreamReader;
+import java.io.PrintStream;
 import java.nio.file.Path;
 
 /**
@@ -22,6 +29,10 @@ import java.nio.file.Path;
  * <p>
  * Параметры командной строки (все необязательные):
  * {@code --storage memory|json|file|db}, {@code --path <путь или адрес>}, {@code --ui cli|gui}.
+ * <p>
+ * Для {@code --storage db} адрес и учётные данные берутся из переменных окружения
+ * ({@code DB_URL} или {@code DB_HOST}, {@code DB_PORT}, {@code DB_NAME}; {@code DB_USER}, {@code DB_PASSWORD});
+ * {@code --path} может заменить адрес. Пароль в параметры командной строки не передаётся намеренно.
  */
 public class App implements AutoCloseable {
 
@@ -30,11 +41,14 @@ public class App implements AutoCloseable {
 
     public App(String[] args) {
         Options options = Options.parse(args);
-        this.memory = createMemory(options.storage(), options.path());
+        // Один ввод и один вывод на всю программу: диалог подключения и интерфейс читают тот же поток
+        BufferedReader in = new BufferedReader(new InputStreamReader(System.in, ConsoleEncoding.input()));
+        PrintStream out = new PrintStream(new FileOutputStream(FileDescriptor.out), true, ConsoleEncoding.output());
+        this.memory = createMemory(options.storage(), options.path(), in, out);
         try {
             RepetitionModel model = createModel(memory.getSetting("model").orElse(SM2.NAME));
             StudyService service = new StudyService(memory, model, new TimeProvider());
-            this.ui = createUserInterface(options.ui(), service);
+            this.ui = createUserInterface(options.ui(), service, in, out);
         } catch (RuntimeException e) {
             memory.close();
             throw e;
@@ -53,12 +67,18 @@ public class App implements AutoCloseable {
 
     // ================= выбор реализаций
 
-    private static MemoryConnection createMemory(String type, String path) {
+    private static MemoryConnection createMemory(String type, String path, BufferedReader in, PrintStream out) {
         return switch (type) {
             case "memory" -> new InMemoryConnection();
-            case "json" -> new JsonConnection(Path.of(path));
-            case "file" -> new FileStructureConnection(Path.of(path));
-            case "db" -> new DBConnection(path);
+            case "json" -> new JsonConnection(Path.of(path == null ? "data" : path));
+            case "file" -> new FileStructureConnection(Path.of(path == null ? "data" : path));
+            case "db" -> new DatabaseSetupDialog(in, out)
+                    .connect(DBConnection.Config.fromEnvironment(path))
+                    .<MemoryConnection>map(connection -> connection)
+                    .orElseGet(() -> {
+                        out.println("Работаем в памяти: данные пропадут при выходе.");
+                        return new InMemoryConnection();
+                    });
             default -> throw new IllegalArgumentException(
                     "Неизвестное хранилище: " + type + " (доступно: memory, json, file, db)");
         };
@@ -72,9 +92,10 @@ public class App implements AutoCloseable {
         };
     }
 
-    private static UserInterface createUserInterface(String type, StudyService service) {
+    private static UserInterface createUserInterface(String type, StudyService service,
+                                                     BufferedReader in, PrintStream out) {
         return switch (type) {
-            case "cli" -> new CommandLineInterface(service);
+            case "cli" -> new CommandLineInterface(service, in, out);
             case "gui" -> new GraphicalUserInterface(service);
             default -> throw new IllegalArgumentException("Неизвестный интерфейс: " + type + " (доступно: cli, gui)");
         };
@@ -86,7 +107,7 @@ public class App implements AutoCloseable {
 
         static Options parse(String[] args) {
             String storage = "memory";
-            String path = "data";
+            String path = null;
             String ui = "cli";
             for (int i = 0; i < args.length; i += 2) {
                 if (i + 1 >= args.length) {
